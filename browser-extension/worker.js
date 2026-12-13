@@ -1,4 +1,4 @@
-importScripts('core.js');
+importScripts('core.js', 'updates.js');
 
 let serial = Promise.resolve();
 const alarm = 'bmd-scan';
@@ -73,6 +73,7 @@ function scheduleStep() {
 async function scan(force = false) {
   const { settings = Bmd.defaults, job, scanAt = 0 } = await chrome.storage.local.get(['settings', 'job', 'scanAt']);
   const tabs = await sourceTabs();
+  if (tabs.length) void checkUpdates().catch(() => {});
   if (!settings.enabled || !tabs.length) {
     resetQueue();
     if (job) await closeJob(job, settings.enabled ? '已关闭所有普通 B 站页面，停止观看。' : '自动任务已关闭。');
@@ -376,6 +377,10 @@ async function handle(message, sender) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !message?.type) return false;
+  if (message.type === 'updates' && sender.url === chrome.runtime.getURL('options.html')) {
+    checkUpdates(message.action, message.tag).then(respond, () => respond(null));
+    return true;
+  }
   if (message.type === 'roomProgress' && sender.url === chrome.runtime.getURL('options.html')) {
     readRoomProgress(message.room).then(respond, error => respond({ error: error.message, code: error.code }));
     return true;

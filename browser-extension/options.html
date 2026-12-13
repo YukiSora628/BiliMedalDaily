@@ -25,9 +25,13 @@
   <main>
     <header class="overview">
       <div class="banner">
-        <div>
-          <h1>粉丝牌助手</h1>
+        <div class="intro">
+          <h1>粉丝牌助手<span id="version"></span></h1>
           <p>登录并打开 B 站后，每 5 分钟自动检查一次任务。</p>
+          <div class="version-line">
+            <button id="check-update" type="button"><svg aria-hidden="true"><use href="#refresh"/></svg>检查更新</button>
+            <span id="update-status" role="status"></span>
+          </div>
         </div>
         <div class="art" aria-hidden="true">
           <span class="orbit"></span>
@@ -37,6 +41,19 @@
           <span class="spark one"></span><span class="spark two"></span><span class="spark three"></span>
         </div>
       </div>
+      <section id="release" aria-labelledby="release-title" hidden>
+        <div class="release-head">
+          <h2 id="release-title"></h2>
+          <a id="release-page" target="_blank" rel="noopener noreferrer">完整更新日志 ↗</a>
+        </div>
+        <div id="release-notes"></div>
+        <div class="release-actions">
+          <a id="download" target="_blank" rel="noopener noreferrer">立即下载</a>
+          <button type="button" id="later">稍后提醒</button>
+          <button type="button" id="ignore">忽略此版本</button>
+        </div>
+        <small>下载后解压覆盖原目录，在扩展管理页重新加载，再刷新 B 站页面。</small>
+      </section>
       <div class="activity">
         <div class="reports">
           <div><strong><svg><use href="#pulse"/></svg>运行状态</strong><span id="status" role="status">读取中…</span></div>

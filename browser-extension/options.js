@@ -5,6 +5,53 @@ const rows = $('rooms');
 const form = $('settings');
 const enabled = $('enabled');
 const submit = form.querySelector('[type=submit]');
+const installed = chrome.runtime.getManifest().version;
+$('version').textContent = 'v' + installed;
+
+function showUpdate(info, manual = false) {
+  const release = info?.release;
+  const visible = release && (!info.muted || manual);
+  $('release').hidden = !visible;
+  let status = '已是最新版本';
+  if (!info || info.failed) status = visible ? '检查失败，显示上次记录' : '检查失败，请稍后重试';
+  else if (visible) status = '有新版本可用';
+  else if (info.muted === 'later') status = '明天再提醒';
+  else if (info.muted === 'ignore') status = '已忽略 v' + release.version;
+  $('update-status').textContent = status;
+  if (!visible) return;
+  const base = 'https://github.com/YukiSora628/BiliMedalDaily/releases/';
+  const tag = encodeURIComponent(release.tag);
+  $('release').dataset.tag = release.tag;
+  $('release-title').textContent = '发现新版本 v' + release.version;
+  $('release-page').href = base + 'tag/' + tag;
+  $('download').href = release.zip ? base + 'download/' + tag + '/BiliMedalDaily.zip' : $('release-page').href;
+  $('download').textContent = release.zip ? '立即下载' : '前往发布页';
+  // Release notes are remote text, never insert them as HTML.
+  $('release-notes').textContent = release.notes
+    .replace(/^#{1,6}\s+/gm, '').replace(/^[-*] /gm, '• ').replace(/\*\*/g, '')
+    .replace(/\[([^\]\n]+)\]\(https?:\/\/[^)\n]+\)/g, '$1') || '请前往发布页查看更新说明。';
+}
+
+async function requestUpdate(action) {
+  const button = $('check-update');
+  button.disabled = true;
+  if (action === 'auto' || action === 'manual') $('update-status').textContent = '正在检查…';
+  try {
+    const info = await chrome.runtime.sendMessage({ type: 'updates', action, tag: $('release').dataset.tag });
+    showUpdate(info, action === 'manual');
+  } catch {
+    $('update-status').textContent = '检查失败，请刷新页面重试';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$('check-update').addEventListener('click', () => void requestUpdate('manual'));
+for (const action of ['later', 'ignore']) {
+  $(action).addEventListener('click', () => void requestUpdate(action));
+}
+void requestUpdate('auto');
+
 let removed = null;
 let nextId = 0;
 const snapshots = new Map();
@@ -270,6 +317,7 @@ form.addEventListener('submit', event => {
 });
 enabled.addEventListener('change', () => void save(!enabled.checked));
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.updateInfo) showUpdate(changes.updateInfo.newValue);
   if (area === 'local' && changes.progress) receiveProgress(changes.progress.newValue);
   if (area === 'local' && changes.status) setStatus(changes.status.newValue);
   if (area === 'local' && changes.watchStatus) setWatchStatus(changes.watchStatus.newValue);

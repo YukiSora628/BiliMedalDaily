@@ -65,6 +65,43 @@ button:active:not(:disabled) { transform: translateY(1px); }
 }
 h1 { font-size: 32px; font-weight: 750; letter-spacing: .02em; }
 .banner p { color: #66667d; margin-top: 6px; font-size: 14px; }
+.intro { min-width: 0; }
+#version {
+  display: inline-block;
+  margin-left: 10px;
+  border-radius: 8px;
+  background: #ffffffc9;
+  padding: 2px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #775b90;
+  vertical-align: middle;
+}
+.version-line, .release-head, .release-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.version-line { margin-top: 6px; color: #6e6a83; font-size: 13px; }
+#check-update { padding: 0; gap: 5px; font-size: inherit; height: 26px; color: #a92e60; font-weight: 600; }
+#check-update svg { width: 15px; height: 15px; }
+#check-update:disabled svg { animation: syncing 1s linear infinite; }
+#check-update:hover:enabled, #release-page:hover { text-decoration: underline; }
+#release { padding: 18px 32px; border-bottom: 1px solid var(--line); background: #fffbfd; }
+#release-title { font-size: 17px; color: #b42760; }
+#release-page { font-size: 13px; color: #5a60a1; text-decoration: none; }
+#release-notes {
+  margin-block: 10px 14px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #4f566b;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow: auto;
+}
+.release-actions { margin-bottom: 8px; gap: 6px; }
+.release-actions button { padding-inline: 10px; color: #636982; height: 34px; font-size: 13px; }
+.release-actions button:hover { background: #ffedf3; color: #b42760; }
+#download { font-size: 14px; font-weight: 600; text-decoration: none; background: var(--pink); color: white; padding: 7px 16px; border-radius: 9px; }
+#download:hover { background: #df3773; }
 
 /* The medal and its ribbon scale together with the header. */
 .art { position: absolute; right: 32px; top: 50%; width: 300px; height: 148px; transform: translateY(-50%); z-index: -1; }
@@ -261,6 +298,7 @@ footer { margin-top: 18px; padding: 0 2px; }
   .banner p { max-width: 68%; }
   .art { right: 0; transform: translateY(-50%) scale(.7); transform-origin: right; }
   .activity { padding: 16px 22px; }
+  #release { padding: 16px 22px; }
   .reports > div { flex-direction: column; gap: 3px; }
   .editor { display: block; padding: 0 22px 20px; }
   .room-head { margin-inline: 22px; }
@@ -279,6 +317,11 @@ footer { margin-top: 18px; padding: 0 2px; }
   .banner { padding: 15px 18px; }
   .banner p { font-size: 13px; }
   h1 { font-size: 25px; }
+  #version { font-size: 12px; padding-inline: 5px; margin-left: 6px; }
+  .version-line { font-size: 12px; gap: 2px 8px; }
+  #release { padding: 14px 18px; }
+  .release-actions button { padding-inline: 4px; }
+  #download { padding-inline: 10px; }
   h2 { font-size: 18px; }
   .activity { align-items: flex-start; padding: 15px 18px; gap: 10px; }
   .toggle { gap: 7px; }
@@ -303,10 +346,12 @@ footer { margin-top: 18px; padding: 0 2px; }
   .hint { font-size: 12px; }
 }
 @media (max-width: 360px) {
+  .art { display: none; }
+  .banner p { max-width: none; }
   .task { grid-template-columns: 1fr auto; }
   .task .icon { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .refresh:disabled svg { animation: none; }
+  .refresh:disabled svg, #check-update:disabled svg { animation: none; }
   * { transition: none !important; }
 }
