@@ -1,0 +1,17 @@
+# Only publish extension sources and their documentation.
+/*
+!/.gitignore
+!/README.md
+!/browser-extension/
+!/docs/
+/docs/*
+!/docs/preview.png
+
+.env*
+*.log
+*.zip
+config.json
+.local/
+node_modules/
+.DS_Store
+Thumbs.db

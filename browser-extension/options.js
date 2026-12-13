@@ -1,0 +1,276 @@
+import './core.js';
+
+const $ = id => document.getElementById(id);
+const rows = $('rooms');
+const form = $('settings');
+const enabled = $('enabled');
+const submit = form.querySelector('[type=submit]');
+let removed = null;
+let nextId = 0;
+const snapshots = new Map();
+const time = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+});
+
+function renderProgress(row) {
+  const id = row.dataset.savedRoom;
+  const panel = row.querySelector('.daily');
+  panel.hidden = !id || id !== row.querySelector('[name=room]').value.trim();
+  if (panel.hidden) return;
+  const snapshot = snapshots.get(id);
+  const today = snapshot?.day === Bmd.day() ? snapshot : null;
+  const refresh = panel.querySelector('.refresh');
+  refresh.disabled = Boolean(today?.loading);
+  refresh.setAttribute('aria-label', '刷新房间 ' + id + ' 的今日进度');
+  let updated = today?.tasks ? '今日记录' : '暂无数据';
+  if (today?.at) updated = time.format(today.at) + ' 更新';
+  panel.querySelector('.updated').textContent = today?.loading ? '刷新中…' : updated;
+  let missing = false;
+  for (const metric of panel.querySelectorAll('[data-task]')) {
+    const task = today?.tasks?.[metric.dataset.task];
+    const known = task?.current != null && task.limit > 0;
+    let label = '—';
+    if (known) label = task.current + '/' + task.limit;
+    else if (task?.done) label = '已完成';
+    else missing = true;
+    metric.querySelector('b').textContent = label;
+    const bar = metric.querySelector('progress');
+    bar.max = known ? task.limit : 1;
+    bar.value = known ? task.current : Number(Boolean(task?.done));
+    bar.setAttribute('aria-valuetext', label === '—' ? '暂无进度' : label);
+  }
+  const note = panel.querySelector('.progress-note');
+  let message = '';
+  if (today?.error) message = today.error + (today.tasks ? '（显示上次记录）' : '');
+  else if (today?.tasks && missing) message = '— 表示 B 站暂未返回该项进度。';
+  note.textContent = message;
+  note.hidden = !message;
+}
+
+function renderAll() {
+  for (const row of rows.children) renderProgress(row);
+}
+
+function receiveProgress(progress) {
+  if (progress?.day !== Bmd.day()) return;
+  for (const { room } of saved.rooms) {
+    const entry = progress.rooms[progress.aliases?.[room] ?? room];
+    const previous = snapshots.get(room);
+    if (!entry?.tasks || (previous?.day === progress.day && (entry.tasksAt ?? 0) <= (previous.at ?? previous.clearedAt ?? 0))) continue;
+    snapshots.set(room, { day: progress.day, at: entry.tasksAt, tasks: entry.tasks });
+  }
+  renderAll();
+}
+
+async function refreshRoom(room) {
+  const day = Bmd.day();
+  const old = snapshots.get(room);
+  if (old?.day === day && old.loading) return;
+  const pending = { ...(old?.day === day ? old : {}), day, loading: true, error: '' };
+  snapshots.set(room, pending);
+  renderAll();
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'roomProgress', room });
+    if (result?.code === -101) {
+      delete pending.tasks;
+      delete pending.at;
+      pending.clearedAt = Date.now();
+    }
+    if (!result?.tasks) throw new Error(result?.error || '查询失败，请稍后刷新。');
+    if (result.day === Bmd.day() && snapshots.get(room) === pending) snapshots.set(room, result);
+  } catch (error) {
+    pending.error = /[\u4e00-\u9fff]/.test(error.message) ? error.message : '查询失败，请稍后刷新。';
+  } finally {
+    pending.loading = false;
+    pending.checkedAt = Date.now();
+    renderAll();
+  }
+}
+
+async function refreshRooms(force = false) {
+  renderAll();
+  for (const { room } of saved.rooms) {
+    const latest = snapshots.get(room);
+    if (!force && latest?.day === Bmd.day() && Date.now() - (latest.checkedAt || latest.at) < Bmd.interval) continue;
+    await refreshRoom(room);
+  }
+}
+
+function setWatchStatus(text) {
+  $('watch-line').hidden = !text;
+  $('watch-status').textContent = text || '';
+}
+
+function setStatus(status) {
+  $('status').textContent = status?.text || '等待配置。';
+}
+
+function feedback(text = '', type = '') {
+  $('tip').hidden = Boolean(text);
+  $('feedback').textContent = text;
+  $('feedback').className = type;
+  $('undo').hidden = !removed;
+  $('empty').hidden = rows.childElementCount > 0;
+}
+
+function edited() {
+  removed = null;
+  feedback('修改尚未保存');
+}
+
+function setupStepper(input) {
+  const buttons = [];
+  function update() {
+    buttons[0].disabled = input.valueAsNumber <= Number(input.min);
+    buttons[1].disabled = Boolean(input.max) && input.valueAsNumber >= Number(input.max);
+  }
+  for (const direction of ['minus', 'plus']) {
+    const button = $('step-button').content.firstElementChild.cloneNode(true);
+    const increase = direction === 'plus';
+    button.setAttribute('aria-label', (increase ? '增加' : '减少') + input.getAttribute('aria-label'));
+    button.querySelector('use').setAttribute('href', '#' + direction);
+    button.addEventListener('click', () => {
+      if (increase) input.stepUp();
+      else input.stepDown();
+      update();
+      edited();
+    });
+    buttons.push(button);
+  }
+  input.before(buttons[0]);
+  input.after(buttons[1]);
+  input.addEventListener('input', update);
+  update();
+}
+
+function messages(text) {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
+function addRoom(room = {}) {
+  const row = $('room').content.firstElementChild.cloneNode(true);
+  const roomInput = row.querySelector('[name=room]');
+  roomInput.value = room.room ?? '';
+  row.dataset.savedRoom = roomInput.value;
+  roomInput.addEventListener('input', () => renderProgress(row));
+  row.querySelector('.refresh').addEventListener('click', () => void refreshRoom(row.dataset.savedRoom));
+  for (const input of row.querySelectorAll('input[type=number]')) {
+    input.value = room[input.name] ?? 0;
+    setupStepper(input);
+  }
+
+  const textarea = row.querySelector('textarea');
+  textarea.id = 'messages-' + nextId++;
+  row.querySelector('.message-head label').htmlFor = textarea.id;
+  textarea.value = (room.danmaku ?? []).join('\n');
+  const counter = row.querySelector('.counter');
+  function updateCount() {
+    const count = messages(textarea.value).length;
+    counter.textContent = count + ' / 10 条';
+    counter.classList.toggle('error', count > 10);
+    textarea.setCustomValidity(count > 10 ? '每个直播间最多设置 10 条弹幕。' : '');
+  }
+  textarea.addEventListener('input', updateCount);
+  updateCount();
+  row.querySelector('.remove').addEventListener('click', () => {
+    removed = { row, next: row.nextElementSibling };
+    row.remove();
+    feedback('已移除直播间，保存后生效');
+    $('undo').focus({ preventScroll: true });
+  });
+  rows.append(row);
+  return roomInput;
+}
+
+function readRooms() {
+  return Bmd.validate(Array.from(rows.children, row => ({
+    room: row.querySelector('[name=room]').value.trim(),
+    watchRounds: row.querySelector('[name=watchRounds]').valueAsNumber,
+    likeRounds: row.querySelector('[name=likeRounds]').valueAsNumber,
+    fanBadgeMaxBatteries: row.querySelector('[name=fanBadgeMaxBatteries]').valueAsNumber,
+    danmaku: messages(row.querySelector('textarea').value),
+  })));
+}
+
+async function save(keepRooms = false) {
+  if (submit.disabled) return;
+  if (!keepRooms && !form.reportValidity()) {
+    enabled.checked = saved.enabled;
+    return;
+  }
+  enabled.disabled = true;
+  submit.disabled = true;
+  rows.inert = true;
+  $('add').disabled = true;
+  $('undo').disabled = true;
+  try {
+    const rooms = keepRooms ? (await chrome.storage.local.get('settings')).settings?.rooms ?? [] : readRooms();
+    const settings = { rooms, enabled: enabled.checked };
+    const reply = await chrome.runtime.sendMessage({ type: 'settings', ...settings });
+    if (reply !== true) throw new Error(reply?.error || '配置保存失败，请重试。');
+    saved = settings;
+    if (!keepRooms) {
+      removed = null;
+      rooms.forEach((room, index) => {
+        const row = rows.children[index];
+        row.querySelector('[name=room]').value = room.room;
+        row.dataset.savedRoom = room.room;
+      });
+      void refreshRooms();
+      feedback('配置已保存', 'success');
+    }
+  } catch (error) {
+    enabled.checked = saved.enabled;
+    feedback(error.message, 'error');
+    $('feedback').scrollIntoView({ block: 'nearest' });
+  } finally {
+    enabled.disabled = false;
+    submit.disabled = false;
+    rows.inert = false;
+    $('add').disabled = false;
+    $('undo').disabled = false;
+  }
+}
+
+const state = await chrome.storage.local.get(['settings', 'status', 'watchStatus', 'progress']);
+let saved = state.settings ?? Bmd.defaults;
+enabled.checked = saved.enabled;
+enabled.disabled = false;
+saved.rooms.forEach(addRoom);
+if (!saved.rooms.length) addRoom();
+setStatus(state.status);
+setWatchStatus(state.watchStatus);
+receiveProgress(state.progress);
+void refreshRooms(true);
+
+function refreshVisible() {
+  if (!document.hidden) void refreshRooms();
+}
+document.addEventListener('visibilitychange', refreshVisible);
+setInterval(refreshVisible, 30_000);
+
+$('add').addEventListener('click', () => {
+  const input = addRoom();
+  edited();
+  input.focus({ preventScroll: true });
+  input.closest('.room').scrollIntoView({ block: 'nearest' });
+});
+$('undo').addEventListener('click', () => {
+  if (!removed) return;
+  rows.insertBefore(removed.row, removed.next);
+  renderProgress(removed.row);
+  removed.row.querySelector('[name=room]').focus();
+  removed = null;
+  feedback('已恢复直播间');
+});
+form.addEventListener('input', edited);
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  void save();
+});
+enabled.addEventListener('change', () => void save(!enabled.checked));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.progress) receiveProgress(changes.progress.newValue);
+  if (area === 'local' && changes.status) setStatus(changes.status.newValue);
+  if (area === 'local' && changes.watchStatus) setWatchStatus(changes.watchStatus.newValue);
+});
