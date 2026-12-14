@@ -1,18 +1,11 @@
 (() => {
   const token = new URL(location.href).searchParams.get('bmd_task');
-  const { account } = Bmd;
+  if (!token || location.origin !== Bmd.liveOrigin) return;
+  const account = () => document.cookie.match(/(?:^|;\s*)DedeUserID=([1-9]\d*)(?:;|$)/)?.[1];
   const send = (type, extra) => chrome.runtime.sendMessage({ type, token, ...extra });
   const ready = () => document.readyState === 'loading'
     ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
     : Promise.resolve();
-  if (!token || location.origin !== Bmd.liveOrigin) {
-    const visit = () => send('visit').catch(() => {});
-    void ready().then(visit);
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && chrome.runtime?.id) void visit();
-    });
-    return;
-  }
 
   let playback = false;
   const limitVideo = event => {
@@ -49,9 +42,9 @@
           let tasks;
           try {
             info = await Bmd.broadcast(room.room);
-            if (info.status === 'live') tasks = await Bmd.tasks(job);
+            if (info.status === 'live') tasks = await Bmd.readTasks(job);
           } catch (error) {
-            if ([-101, -352, -412, -429].includes(error.code)) throw error;
+            if (error.code === -101 || Bmd.requiresVerification(error)) throw error;
           }
           assertSession();
           if (info && (info.canonical !== job.canonical || info.uid !== job.uid)) return '房间信息已变化，停止观看。';
@@ -122,7 +115,10 @@
       document.removeEventListener('play', limitVideo, true);
       return;
     }
-    const status = await watch(claim.room, claim.job).catch(error => error.message);
+    const status = await watch(claim.room, claim.job).catch(async error => {
+      await send('done', { status: error.message, blocked: Bmd.requiresVerification(error) });
+      return null;
+    });
     if (status) await send('done', { status });
   }
   void run().catch(console.error);

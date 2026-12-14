@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "粉丝牌助手",
-  "version": "1.4.1",
-  "description": "在打开 B 站时，按配置执行直播粉丝团任务。",
-  "permissions": ["alarms", "storage"],
+  "version": "1.5.0",
+  "incognito": "not_allowed",
+  "description": "浏览器运行时在后台检查 B 站粉丝团任务，仅在需要观看时打开静音直播间。",
+  "permissions": ["alarms", "storage", "cookies"],
   "host_permissions": [
-    "https://www.bilibili.com/*",
     "https://live.bilibili.com/*",
     "https://api.live.bilibili.com/*"
   ],
@@ -13,8 +13,9 @@
   "action": { "default_title": "粉丝牌助手设置" },
   "options_page": "options.html",
   "content_scripts": [{
-    "matches": ["https://www.bilibili.com/*", "https://live.bilibili.com/*"],
-    "js": ["core.js", "api.js", "page.js"],
+    "matches": ["https://live.bilibili.com/*"],
+    "include_globs": ["https://live.bilibili.com/*bmd_task=*"],
+    "js": ["core.js", "page.js"],
     "run_at": "document_start"
   }]
 }

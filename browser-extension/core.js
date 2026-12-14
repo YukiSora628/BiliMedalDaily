@@ -78,7 +78,8 @@
       options.body = new URLSearchParams(form);
     }
     const response = await fetch(url, options);
-    if (!response.ok) throw new Error('B 站请求失败 HTTP ' + response.status + '。');
+    if (!response.ok) throw Object.assign(new Error('B 站请求失败 HTTP ' + response.status + '。'),
+      { httpStatus: response.status });
     const body = await response.json();
     if (body?.code !== 0) {
       const message = typeof body?.message === 'string' ? body.message.slice(0, 60) : '';
@@ -94,9 +95,8 @@
     return request(path, params, credentials);
   }
 
-  async function readTasks(info, csrf) {
+  async function readTasks(info) {
     const params = { room_id: info.canonical, target_id: info.uid, platform: 'pc', web_location: '444.260' };
-    if (csrf) params.csrf = csrf;
     const data = await readJson('/xlive/app-ucenter/v1/fansMedal/GetActivatedMedalInfo', params);
     return parseTasks(data?.task_info);
   }
@@ -110,5 +110,10 @@
     return { canonical, uid, status: ['offline', 'live', 'replay'][data.live_status] ?? 'unknown' };
   }
 
-  globalThis.Bmd = { interval, liveOrigin, defaults, day, validate, parseTasks, remaining, readJson, readTasks, request, broadcast };
+  function requiresVerification(error) {
+    return [-352, -412, -429].includes(error?.code) || [412, 429].includes(error?.httpStatus) ||
+      /验证码|人机验证|安全验证|手动验证/.test(error?.message);
+  }
+
+  globalThis.Bmd = { interval, liveOrigin, defaults, day, validate, parseTasks, remaining, readJson, readTasks, request, broadcast, requiresVerification };
 })();

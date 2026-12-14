@@ -1,10 +1,16 @@
 (() => {
-  // Authenticated requests run in an existing Bilibili tab. Session cookies stay in the tab.
-  const account = () => document.cookie.match(/(?:^|;\s*)DedeUserID=([1-9]\d*)(?:;|$)/)?.[1];
-  const csrf = () => document.cookie.match(/(?:^|;\s*)bili_jct=([^;]+)/)?.[1];
+  // Only the service worker loads this file. The browser attaches the session itself.
+  const cookieUrl = 'https://api.live.bilibili.com/';
   const lampId = 31164;
 
-  const tasks = info => Bmd.readTasks(info, csrf());
+  async function account() {
+    if (!chrome.cookies?.get) throw new Error('扩展缺少 Cookie 权限，请检查扩展管理页并重新加载。');
+    const cookie = await chrome.cookies.get({ url: cookieUrl, name: 'DedeUserID' });
+    if (!cookie || !/^[1-9]\d*$/.test(cookie.value)) {
+      throw Object.assign(new Error('请在当前浏览器登录 B 站，登录后将自动重试。'), { code: -101 });
+    }
+    return cookie.value;
+  }
 
   async function lampPrice(info, budget) {
     const panel = await Bmd.readJson('/xlive/web-room/v1/giftPanel/roomGiftList', {
@@ -23,28 +29,30 @@
     return price;
   }
 
-  function checkSession(message) {
-    if (message.day !== Bmd.day() || !message.account || message.account !== account()) {
+  async function checkSession(message) {
+    const uid = await account();
+    if (message.day !== Bmd.day() || message.account !== uid) {
       throw new Error('日期或登录账号已变化，请重新检查。');
     }
-    if (document.querySelector('.geetest_panel, .geetest_widget')?.checkVisibility()) {
-      throw new Error('B 站需要手动验证。');
-    }
+    if (message.active && !message.active()) throw new Error('任务已停止。');
   }
 
   async function post(message, path, form) {
-    const allowed = await chrome.runtime.sendMessage({ type: 'active', generation: message.generation });
-    if (!allowed) throw new Error('任务已停止。');
-    checkSession(message);
-    const token = csrf();
-    if (!token) throw new Error('请在当前浏览器重新登录 B 站。');
+    const token = (await chrome.cookies.get({ url: cookieUrl, name: 'bili_jct' }))?.value;
+    if (!token) throw Object.assign(new Error('请在当前浏览器重新登录 B 站。'), { code: -101 });
+    await checkSession(message);
+    message.postStarted = true;
     return Bmd.request(path, {}, 'include', { ...form, csrf: token, csrf_token: token });
   }
 
   async function execute(message) {
-    checkSession(message);
+    await checkSession(message);
     const { op, info, account: uid } = message;
-    if (op === 'progress') return tasks(info);
+    if (op === 'progress') {
+      const tasks = await Bmd.readTasks(info);
+      await checkSession(message);
+      return tasks;
+    }
     if (op === 'price') return lampPrice(info, message.budget);
     if (op === 'like') {
       if (!Number.isInteger(message.count) || message.count < 1 || message.count > 10) throw new Error('点赞次数无效。');
@@ -67,7 +75,7 @@
       const recipient = Number(info.uid);
       if (!Number.isSafeInteger(recipient) || recipient <= 0 || info.uid === uid) return false;
       const price = await lampPrice(info, message.budget);
-      if (!price || price !== message.price || Bmd.remaining((await tasks(info)).feedLight, 1) !== 1) return false;
+      if (!price || price !== message.price || Bmd.remaining((await Bmd.readTasks(info)).feedLight, 1) !== 1) return false;
       await post(message, '/xlive/revenue/v2/gift/sendGoldMultiUser', {
         uid, ruid: info.uid, send_ruid: info.uid, receive_users: JSON.stringify([{ uid: recipient }]),
         gift_id: lampId, gift_num: 1, coin_type: 'gold', bag_id: 0, price, platform: 'pc',
@@ -79,15 +87,5 @@
   }
 
   Bmd.account = account;
-  Bmd.tasks = tasks;
-  chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== chrome.runtime.id || sender.tab) return false;
-    if (message.type === 'session') {
-      respond(account() ?? null);
-      return false;
-    }
-    if (message.type !== 'api' || new URL(location.href).searchParams.has('bmd_task')) return false;
-    execute(message).then(value => respond({ value }), error => respond({ error: error.message, code: error.code }));
-    return true;
-  });
+  Bmd.execute = execute;
 })();

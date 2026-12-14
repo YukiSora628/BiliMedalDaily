@@ -149,7 +149,8 @@ function setWatchStatus(text) {
 }
 
 function setStatus(status) {
-  $('status').textContent = status?.text || '等待配置。';
+  const checked = status?.at ? time.format(status.at) + ' · ' : '';
+  $('status').textContent = checked + (status?.text || '等待配置。');
 }
 
 function feedback(text = '', type = '') {
