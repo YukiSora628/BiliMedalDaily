@@ -2,7 +2,22 @@ importScripts('core.js', 'updates.js');
 
 let serial = Promise.resolve();
 const alarm = 'bmd-scan';
+const midnight = 'bmd-midnight';
 const hosts = ['https://www.bilibili.com/*', 'https://live.bilibili.com/*'];
+
+async function ensureAlarms() {
+  if (!await chrome.alarms.get(alarm)) {
+    await chrome.alarms.create(alarm, { periodInMinutes: Bmd.interval / 60_000 });
+  }
+  // Beijing midnight plus a short grace period for the server's daily reset.
+  const dayMs = 24 * 60 * 60_000;
+  const offset = 8 * 60 * 60_000 - 5000;
+  const next = (Math.floor((Date.now() + offset) / dayMs) + 1) * dayMs - offset;
+  const scheduled = await chrome.alarms.get(midnight);
+  if (!scheduled || Math.abs(scheduled.scheduledTime - next) > 1000) {
+    await chrome.alarms.create(midnight, { when: next });
+  }
+}
 
 function enqueue(task) {
   const next = serial.then(task);
@@ -71,7 +86,8 @@ function scheduleStep() {
 }
 
 async function scan(force = false) {
-  const { settings = Bmd.defaults, job, scanAt = 0 } = await chrome.storage.local.get(['settings', 'job', 'scanAt']);
+  const { settings = Bmd.defaults, job, scanAt = 0, scanDay } =
+    await chrome.storage.local.get(['settings', 'job', 'scanAt', 'scanDay']);
   const tabs = await sourceTabs();
   if (tabs.length) void checkUpdates().catch(() => {});
   if (!settings.enabled || !tabs.length) {
@@ -90,10 +106,9 @@ async function scan(force = false) {
       await reloadPlayer(job);
     }
   }
-  if (!force && Date.now() - scanAt < Bmd.interval) return;
+  if (!force && scanDay === day && Date.now() - scanAt < Bmd.interval) return;
   resetQueue();
-  if (!scanAt || force) await chrome.alarms.create(alarm, { periodInMinutes: 5 });
-  await chrome.storage.local.set({ scanAt: Date.now() });
+  await chrome.storage.local.set({ scanAt: Date.now(), scanDay: day });
   queue = settings.rooms.map(room => ({ room, day, at: 0, first: true }));
   scheduleStep();
 }
@@ -132,10 +147,31 @@ function reconcileLikes(state, task) {
   if (state.likes >= confirmed + 30) state.likeRetryAt ??= Date.now() + 30_000;
 }
 
-async function signedInTab() {
-  for (const tab of await sourceTabs()) {
-    const account = await chrome.tabs.sendMessage(tab.id, { type: 'session' }).catch(() => null);
-    if (typeof account === 'string' && /^[1-9]\d*$/.test(account)) return { tab, account };
+// A frozen content script can leave sendMessage pending and stall all later scans.
+async function askTab(id, message, timeout = 12000) {
+  let timer;
+  try {
+    return await Promise.race([
+      chrome.tabs.sendMessage(id, message),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('B 站页面未响应，稍后重试。')), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function signedInTab(previousAccount) {
+  const tabs = await sourceTabs();
+  const reachable = tabs.filter(tab => !tab.discarded && !tab.frozen);
+  const replies = await Promise.all(reachable.map(tab =>
+    askTab(tab.id, { type: 'session' }, 2000).catch(() => undefined)));
+  const index = replies.findIndex(account => typeof account === 'string' && /^[1-9]\d*$/.test(account));
+  if (index >= 0) return { tab: reachable[index], account: replies[index] };
+  // An explicit logged-out response must never fall back to a previous identity.
+  if (tabs.length && previousAccount && replies.every(value => value === undefined)) {
+    return { tab: tabs[0], account: previousAccount, readOnly: true };
   }
   return null;
 }
@@ -149,7 +185,7 @@ async function readRoomProgress(id) {
   const session = await signedInTab();
   let tasks;
   if (session) {
-    const result = await chrome.tabs.sendMessage(session.tab.id, {
+    const result = await askTab(session.tab.id, {
       type: 'api', op: 'progress', info, day, account: session.account,
     });
     if (!result?.value) return { error: result?.error || '请刷新 B 站页面。', code: result?.code };
@@ -174,26 +210,45 @@ function recordTasks(ledger, room, canonical, tasks, at) {
 async function step(item, current) {
   const { room, day } = item;
   if (day !== Bmd.day()) return;
-  const session = await signedInTab();
+  const { progress, job } = await chrome.storage.local.get(['progress', 'job']);
+  const session = await signedInTab(progress?.account);
   if (!session) {
     resetQueue();
     await chrome.storage.local.remove('scanAt');
     return setStatus('等待 B 站登录或页面刷新。');
   }
-  const { tab, account } = session;
-  const { progress, job } = await chrome.storage.local.get(['progress', 'job']);
-  const ledger = progress?.day === day ? progress : { day, rooms: {} };
-  if (ledger.account && ledger.account !== account) throw new Error('登录账号已切换，今日任务暂停。');
-  ledger.account = account;
+  const { tab, account, readOnly } = session;
+  if (readOnly && (!item.first || job || !room.watchRounds)) {
+    return setStatus('B 站页面暂未响应，互动任务等待页面恢复。');
+  }
+  if (progress?.day === day && progress.account && progress.account !== account) {
+    throw new Error('登录账号已切换，今日任务暂停。');
+  }
   const info = await Bmd.broadcast(room.room);
   if (!['live', 'offline', 'replay'].includes(info.status)) throw new Error('无法确认开播状态。');
+  const mayWatch = item.first && !job && info.status === 'live' && room.watchRounds;
+  if (readOnly) {
+    await setStatus('B 站页面暂未响应，仅检查观看任务。');
+    if (!mayWatch) return;
+    const tasks = await Bmd.readTasks(info);
+    if (day !== Bmd.day() || current !== generation) return;
+    if (tasks.watchLive?.minutes && Bmd.remaining(tasks.watchLive, room.watchRounds) > 0 &&
+        (await sourceTabs()).some(source => source.id === tab.id)) {
+      // The player checks the current account and fresh progress before allowing playback.
+      await openPlayer(room, info, day, account, tab);
+    }
+    return;
+  }
+  const ledger = progress?.day === day ? progress : { day, rooms: {} };
+  ledger.account = account;
   const state = ledger.rooms[info.canonical] ??= ledger.rooms[room.room] ?? {};
   const save = () => chrome.storage.local.set({ progress: ledger });
   const notes = [...(item.failures ?? [])];
   const report = () => setStatus('房间 ' + room.room + ' · ' + (notes.join('，') || '等待下一次检查。'));
   async function api(op, fields = {}) {
     if (current !== generation || day !== Bmd.day()) throw new Error('任务已停止。');
-    const result = await chrome.tabs.sendMessage(tab.id, { type: 'api', op, info, account, day, generation: current, ...fields });
+    const result = await askTab(tab.id, { type: 'api', op, info, account, day, generation: current, ...fields },
+      op === 'badge' ? 40000 : op === 'danmaku' ? 20000 : 12000);
     if (!result || result.error) {
       const error = new Error(result?.error || '请刷新 B 站页面。');
       error.code = result?.code;
@@ -202,7 +257,6 @@ async function step(item, current) {
     return result.value;
   }
 
-  const mayWatch = item.first && !job && info.status === 'live' && room.watchRounds;
   const maySend = info.status === 'offline' && room.danmaku.length && !item.skipDanmaku;
   const mayFeed = item.first && room.fanBadgeMaxBatteries && !state.badgeAttempted;
   const likeTarget = room.likeRounds * 30;
@@ -210,6 +264,7 @@ async function step(item, current) {
   if (!mayWatch && !maySend && !mayFeed && !mayLike && !item.verify) return;
 
   const tasks = await api('progress');
+  if (day !== Bmd.day() || current !== generation) return;
   recordTasks(ledger, room.room, info.canonical, tasks, Date.now());
   if (tasks.sendDanmu?.done || tasks.sendDanmu?.current > state.danmakuPending) delete state.danmakuPending;
   if (mayLike) reconcileLikes(state, tasks.like);
@@ -357,8 +412,9 @@ async function handle(message, sender) {
   }
   const watchStatus = '房间 ' + room.room + ' · ' + String(message.status ?? '').slice(0, 160);
   if (message.tasks && Number.isFinite(message.tasksAt)) {
-    const { progress } = await chrome.storage.local.get('progress');
-    if (progress?.day === job.day && progress.account === job.account) {
+    const stored = await chrome.storage.local.get('progress');
+    const progress = stored.progress?.day === job.day ? stored.progress : { day: job.day, account: job.account, rooms: {} };
+    if (progress.account === job.account) {
       recordTasks(progress, job.room, job.canonical, message.tasks, message.tasksAt);
       await chrome.storage.local.set({ progress });
     }
@@ -395,13 +451,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 chrome.action.onClicked.addListener(() => { void chrome.runtime.openOptionsPage(); });
-chrome.alarms.onAlarm.addListener(event => { if (event.name === alarm) void enqueue(() => scan(true)); });
+chrome.alarms.onAlarm.addListener(event => {
+  if (event.name !== alarm && event.name !== midnight) return;
+  void ensureAlarms();
+  void enqueue(() => scan(event.name === alarm));
+});
 chrome.tabs.onRemoved.addListener(() => void enqueue(() => scan()));
 chrome.runtime.onStartup.addListener(() => void enqueue(async () => {
   const { job } = await chrome.storage.local.get('job');
   if (job) await closeJob(job, '浏览器重新启动，重新检查任务。');
   await scan(true);
 }));
-void chrome.alarms.get(alarm).then(existing => {
-  if (!existing) return chrome.alarms.create(alarm, { periodInMinutes: 5 });
-});
+void ensureAlarms();

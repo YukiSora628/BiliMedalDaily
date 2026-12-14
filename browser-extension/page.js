@@ -6,7 +6,11 @@
     ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
     : Promise.resolve();
   if (!token || location.origin !== Bmd.liveOrigin) {
-    void ready().then(() => send('visit')).catch(() => {});
+    const visit = () => send('visit').catch(() => {});
+    void ready().then(visit);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && chrome.runtime?.id) void visit();
+    });
     return;
   }
 
