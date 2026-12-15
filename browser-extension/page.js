@@ -13,6 +13,26 @@
   };
   document.addEventListener('play', limitVideo, true);
   const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  function visible(element) {
+    if (!element.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true, contentVisibilityAuto: true })) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 &&
+      box.left < innerWidth && box.top < innerHeight;
+  }
+
+  function verificationVisible() {
+    for (const panel of document.querySelectorAll('.geetest_panel, .geetest_widget')) {
+      if (!visible(panel)) continue;
+      // The site can mount empty or transparent containers before a challenge exists.
+      const hasPrompt = element => visible(element) && (
+        element.matches('iframe, canvas, img, svg, button, input, [role="button"]') ||
+        Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()) ||
+        getComputedStyle(element).backgroundImage.includes('url(')
+      );
+      if (hasPrompt(panel) || Array.from(panel.querySelectorAll('*')).some(hasPrompt)) return true;
+    }
+    return false;
+  }
   function player() {
     const videos = Array.from(document.querySelectorAll('.live-player-mounter video'))
       .filter(video => !video.ended && video.checkVisibility({ checkVisibilityCSS: true }));
@@ -31,20 +51,21 @@
     function assertSession() {
       if (!job.account || job.account !== account()) throw new Error('请在浏览器中登录 B 站。');
       if (Bmd.day() !== job.day || location.pathname !== '/' + job.canonical) throw new Error('本次观看已结束，等待下次检查。');
-      if (document.querySelector('.geetest_panel, .geetest_widget')?.checkVisibility()) throw new Error('B 站需要手动验证。');
+      if (verificationVisible()) {
+        throw Object.assign(new Error('观看页需要手动验证。'), { verification: true, pagePrompt: true });
+      }
     }
 
     try {
       while (true) {
         assertSession();
         if (Date.now() - lastCheck >= 30_000) {
-          let info;
-          let tasks;
-          try {
-            info = await Bmd.broadcast(room.room);
-            if (info.status === 'live') tasks = await Bmd.readTasks(job);
-          } catch (error) {
-            if (error.code === -101 || Bmd.requiresVerification(error)) throw error;
+          const snapshot = await send('watchProgress');
+          if (!snapshot) return null;
+          const { info, tasks, tasksAt, issue } = snapshot;
+          if (issue && !['network', 'error'].includes(issue.kind)) {
+            await send('done', { status: issue.text, issue });
+            return null;
           }
           assertSession();
           if (info && (info.canonical !== job.canonical || info.uid !== job.uid)) return '房间信息已变化，停止观看。';
@@ -52,12 +73,12 @@
           const task = tasks?.watchLive;
           const left = Bmd.remaining(task, room.watchRounds);
           if (left === 0) {
-            await send('checkpoint', { tasks, tasksAt: Date.now() });
+            await send('checkpoint', { tasks, tasksAt });
             return '观看已达标' + (task?.current == null ? '' : ' ' + task.current + '/' + task.limit);
           }
           if (left == null) {
             failures++;
-            progress = '暂时无法确认开播状态或观看进度，30 秒后复查';
+            progress = (issue?.text || '暂时无法确认开播状态或观看进度') + '，30 秒后复查';
             if (failures >= 3) {
               playback = false;
               video?.pause();
@@ -72,7 +93,7 @@
           }
           const stalled = playback && Date.now() - lastAdvance >= 120_000;
           const status = stalled && !failures ? progress + '，正在恢复播放器' : progress;
-          const result = await send('checkpoint', { status, reload: stalled && !failures, tasks, tasksAt: Date.now() });
+          const result = await send('checkpoint', { status, issue, reload: stalled && !failures, tasks, tasksAt });
           if (!result?.room) throw new Error('扩展观看任务已停止。');
           if (result.reloading) return null;
           lastCheck = Date.now();
@@ -116,7 +137,8 @@
       return;
     }
     const status = await watch(claim.room, claim.job).catch(async error => {
-      await send('done', { status: error.message, blocked: Bmd.requiresVerification(error) });
+      const issue = Bmd.diagnose(error, error.task || '观看页');
+      await send('done', { status: issue.text, issue });
       return null;
     });
     if (status) await send('done', { status });

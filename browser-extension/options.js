@@ -59,6 +59,11 @@ const time = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
 });
 
+function roomProgress(id) {
+  const progress = state.progress;
+  return progress?.rooms[progress.aliases?.[id] ?? id];
+}
+
 function renderProgress(row) {
   const id = row.dataset.savedRoom;
   const panel = row.querySelector('.daily');
@@ -67,7 +72,8 @@ function renderProgress(row) {
   const snapshot = snapshots.get(id);
   const today = snapshot?.day === Bmd.day() ? snapshot : null;
   const refresh = panel.querySelector('.refresh');
-  refresh.disabled = Boolean(today?.loading);
+  const entry = roomProgress(id);
+  refresh.disabled = Boolean(today?.loading) || entry?.checkPausedUntil > Date.now();
   refresh.setAttribute('aria-label', '刷新房间 ' + id + ' 的今日进度');
   let updated = today?.tasks ? '今日记录' : '暂无数据';
   if (today?.at) updated = time.format(today.at) + ' 更新';
@@ -90,8 +96,16 @@ function renderProgress(row) {
   let message = '';
   if (today?.error) message = today.error + (today.tasks ? '（显示上次记录）' : '');
   else if (today?.tasks && missing) message = '— 表示 B 站暂未返回该项进度。';
-  note.textContent = message;
-  note.hidden = !message;
+  const grouped = new Map();
+  for (const key of Bmd.activePauses(entry)) {
+    const until = entry[key + 'PausedUntil'];
+    if (!grouped.has(until)) grouped.set(until, []);
+    grouped.get(until).push(Bmd.pauseLabels[key]);
+  }
+  const notices = Array.from(grouped, ([until, labels]) =>
+    '本房间' + labels.join('、') + '受限，北京时间 ' + logTime.format(until) + ' 后复查。');
+  note.textContent = notices.join('') + message;
+  note.hidden = !note.textContent;
 }
 
 function renderAll() {
@@ -99,6 +113,7 @@ function renderAll() {
 }
 
 function receiveProgress(progress) {
+  state.progress = progress;
   if (progress?.day !== Bmd.day()) return;
   for (const { room } of saved.rooms) {
     const entry = progress.rooms[progress.aliases?.[room] ?? room];
@@ -109,7 +124,8 @@ function receiveProgress(progress) {
   renderAll();
 }
 
-async function refreshRoom(room) {
+async function refreshRoom(room, fresh = false) {
+  if (roomProgress(room)?.checkPausedUntil > Date.now()) return;
   const day = Bmd.day();
   const old = snapshots.get(room);
   if (old?.day === day && old.loading) return;
@@ -117,7 +133,7 @@ async function refreshRoom(room) {
   snapshots.set(room, pending);
   renderAll();
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'roomProgress', room });
+    const result = await chrome.runtime.sendMessage({ type: 'roomProgress', room, fresh });
     if (result?.code === -101) {
       delete pending.tasks;
       delete pending.at;
@@ -137,6 +153,7 @@ async function refreshRoom(room) {
 async function refreshRooms(force = false) {
   renderAll();
   for (const { room } of saved.rooms) {
+    if (cooldownUntil > Date.now()) return;
     const latest = snapshots.get(room);
     if (!force && latest?.day === Bmd.day() && Date.now() - (latest.checkedAt || latest.at) < Bmd.interval) continue;
     await refreshRoom(room);
@@ -152,6 +169,50 @@ function setStatus(status) {
   const checked = status?.at ? time.format(status.at) + ' · ' : '';
   $('status').textContent = checked + (status?.text || '等待配置。');
 }
+
+function showRequestStats(stats) {
+  const { reads = 0, writes = 0, errors = 0, restricted412 = 0, reused = 0 } =
+    stats?.day === Bmd.day() ? stats : {};
+  const values = [['今日请求', reads + writes], ['查询', reads], ['提交', writes],
+    ['复用查询', reused], ['失败', errors], ['其中 412', restricted412]];
+  $('request-stats').replaceChildren(...values.map(([label, value], index) => {
+    const el = document.createElement(index ? 'span' : 'b');
+    el.textContent = label + ' ' + value;
+    if (index >= 4 && value) el.className = 'warning';
+    return el;
+  }));
+}
+
+const logTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+const logKinds = { info: '记录', verification: '人工验证', restricted: '接口受限',
+  network: '网络异常', login: '登录失效', error: '异常' };
+
+function showLogs(entries = []) {
+  $('log-count').textContent = entries.length ? entries.length + ' 条' : '暂无记录';
+  $('clear-log').disabled = !entries.length;
+  const items = entries.map(entry => {
+    const item = document.createElement('li');
+    const fields = [logTime.format(entry.at), logKinds[entry.kind] || '记录',
+      (entry.room ? '房间 ' + entry.room + ' · ' : '') + entry.task, entry.text];
+    item.dataset.kind = entry.kind;
+    for (const text of fields) {
+      const field = document.createElement('span');
+      field.textContent = text;
+      item.append(field);
+    }
+    return item;
+  });
+  $('log-list').replaceChildren(...items);
+}
+
+$('clear-log').addEventListener('click', async () => {
+  if (confirm('清空本机运行日志？任务进度和设置将保留。')) {
+    await chrome.runtime.sendMessage({ type: 'clearLog' });
+  }
+});
 
 function feedback(text = '', type = '') {
   $('tip').hidden = Boolean(text);
@@ -201,7 +262,7 @@ function addRoom(room = {}) {
   roomInput.value = room.room ?? '';
   row.dataset.savedRoom = roomInput.value;
   roomInput.addEventListener('input', () => renderProgress(row));
-  row.querySelector('.refresh').addEventListener('click', () => void refreshRoom(row.dataset.savedRoom));
+  row.querySelector('.refresh').addEventListener('click', () => void refreshRoom(row.dataset.savedRoom, true));
   for (const input of row.querySelectorAll('input[type=number]')) {
     input.value = room[input.name] ?? 0;
     setupStepper(input);
@@ -280,7 +341,10 @@ async function save(keepRooms = false) {
   }
 }
 
-const state = await chrome.storage.local.get(['settings', 'status', 'watchStatus', 'progress']);
+const state = await chrome.storage.local.get(['settings', 'status', 'watchStatus', 'progress', 'runLog', 'cooldown', 'requestStats']);
+showRequestStats(state.requestStats);
+let cooldownUntil = state.cooldown?.until || 0;
+showLogs(state.runLog);
 let saved = state.settings ?? Bmd.defaults;
 enabled.checked = saved.enabled;
 enabled.disabled = false;
@@ -292,7 +356,10 @@ receiveProgress(state.progress);
 void refreshRooms(true);
 
 function refreshVisible() {
-  if (!document.hidden) void refreshRooms();
+  if (!document.hidden) {
+    showRequestStats(state.requestStats);
+    void refreshRooms();
+  }
 }
 document.addEventListener('visibilitychange', refreshVisible);
 setInterval(refreshVisible, 30_000);
@@ -318,6 +385,12 @@ form.addEventListener('submit', event => {
 });
 enabled.addEventListener('change', () => void save(!enabled.checked));
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.requestStats) {
+    state.requestStats = changes.requestStats.newValue;
+    showRequestStats(state.requestStats);
+  }
+  if (area === 'local' && changes.cooldown) cooldownUntil = changes.cooldown.newValue?.until || 0;
+  if (area === 'local' && changes.runLog) showLogs(changes.runLog.newValue);
   if (area === 'local' && changes.updateInfo) showUpdate(changes.updateInfo.newValue);
   if (area === 'local' && changes.progress) receiveProgress(changes.progress.newValue);
   if (area === 'local' && changes.status) setStatus(changes.status.newValue);

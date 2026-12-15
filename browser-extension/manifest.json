@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "粉丝牌助手",
-  "version": "1.5.0",
+  "version": "1.5.5",
   "incognito": "not_allowed",
   "description": "浏览器运行时在后台检查 B 站粉丝团任务，仅在需要观看时打开静音直播间。",
   "permissions": ["alarms", "storage", "cookies"],

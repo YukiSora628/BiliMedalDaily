@@ -61,6 +61,15 @@
         </div>
         <label class="toggle">自动任务<input type="checkbox" id="enabled" role="switch" disabled></label>
       </div>
+      <details class="logs">
+        <summary>运行日志 <span id="log-count"></span></summary>
+        <div id="request-stats"></div>
+        <div class="log-tools">
+          <small>仅在本机保留最近 100 条，时间为北京时间。</small>
+          <button id="clear-log" type="button">清空日志</button>
+        </div>
+        <ol id="log-list" tabindex="0" aria-label="最近运行记录"></ol>
+      </details>
     </header>
     <form id="settings">
       <div class="section-title">
@@ -105,7 +114,7 @@
         <div class="tasks">
           <div class="task">
             <span class="icon watch"><svg><use href="#play"/></svg></span>
-            <div><h3>观看轮次</h3><small>开播后自动静音观看</small></div>
+            <div><h3>观看轮次</h3><small>已打开的直播间不会重复打开</small></div>
             <div class="stepper"><input aria-label="观看轮次" name="watchRounds" type="number" min="0" max="10" required></div>
           </div>
           <div class="task">

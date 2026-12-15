@@ -4,6 +4,12 @@
   const apiOrigin = 'https://api.live.bilibili.com';
   const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
   const defaults = { enabled: false, rooms: [] };
+  const pauseLabels = { watch: '自动观看', like: '自动点赞', badge: '灯牌投喂', danmaku: '弹幕发送', check: '后台查询' };
+
+  function activePauses(state) {
+    const now = Date.now();
+    return Object.keys(pauseLabels).filter(key => state?.[key + 'PausedUntil'] > now);
+  }
 
   function day() {
     return dayFormat.format(new Date());
@@ -69,7 +75,22 @@
     return Math.max(0, Math.min(target, task.limit) - task.current);
   }
 
+  function requiresVerification(body) {
+    return typeof body?.message === 'string' && /验证码|人机验证|安全验证|手动验证/.test(body.message.slice(0, 60));
+  }
+
   async function request(path, params, credentials, form) {
+    try {
+      const data = await sendRequest(path, params, credentials, form);
+      Bmd.countRequest?.(Boolean(form));
+      return data;
+    } catch (error) {
+      Bmd.countRequest?.(Boolean(form), error);
+      throw error;
+    }
+  }
+
+  async function sendRequest(path, params, credentials, form) {
     const url = new URL(path, apiOrigin);
     url.search = new URLSearchParams(params);
     const options = { credentials, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) };
@@ -77,15 +98,35 @@
       options.method = 'POST';
       options.body = new URLSearchParams(form);
     }
-    const response = await fetch(url, options);
-    if (!response.ok) throw Object.assign(new Error('B 站请求失败 HTTP ' + response.status + '。'),
-      { httpStatus: response.status });
-    const body = await response.json();
+    let body;
+    try {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        const retry = response.headers.get('Retry-After');
+        const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+        const error = Object.assign(new Error('B 站请求失败 HTTP ' + response.status + '。'),
+          { httpStatus: response.status, retryAt: Number.isFinite(retryAt) && retryAt < 8.64e15 ? retryAt : 0 });
+        // An explicit challenge or wider restriction takes precedence over a plain 412.
+        if (response.status === 412 && response.headers.get('Content-Type')?.includes('json')) {
+          const detail = await response.json().catch(() => null);
+          error.verification = requiresVerification(detail);
+          if ([-101, -352, -429].includes(Number(detail?.code))) error.code = Number(detail.code);
+        }
+        throw error;
+      }
+      body = await response.json();
+    } catch (error) {
+      if (error.httpStatus) throw error;
+      if (error instanceof SyntaxError) throw new Error('B 站返回的数据格式异常。');
+      const timeout = ['TimeoutError', 'AbortError'].includes(error.name);
+      throw Object.assign(new Error(timeout ? '网络请求超时' : '网络连接失败'), { network: true });
+    }
     if (body?.code !== 0) {
-      const message = typeof body?.message === 'string' ? body.message.slice(0, 60) : '';
-      const error = new Error(body?.code === -101 ? '请先在当前浏览器登录 B 站。'
-        : 'B 站接口返回 ' + (body?.code ?? '未知错误') + ' ' + message);
-      error.code = body?.code;
+      const code = /^-?\d+$/.test(String(body?.code)) ? Number(body.code) : null;
+      const error = new Error(code === -101 ? '请先在当前浏览器登录 B 站。' : 'B 站接口返回 ' + (code ?? '未知错误'));
+      error.code = code;
+      // Classify at the boundary without retaining raw replies or echoed request fields.
+      error.verification = requiresVerification(body);
       throw error;
     }
     return body.data;
@@ -104,16 +145,42 @@
   async function broadcast(id) {
     const data = await readJson('/room/v1/Room/room_init', { id }, 'omit');
     const canonical = String(data?.room_id);
+    const shortId = String(data?.short_id);
     const uid = String(data?.uid);
-    if (![canonical, String(data?.short_id)].includes(id) ||
+    if (![canonical, shortId].includes(id) ||
         !/^[1-9]\d*$/.test(canonical) || !/^[1-9]\d*$/.test(uid)) throw new Error('无法核实房间信息。');
-    return { canonical, uid, status: ['offline', 'live', 'replay'][data.live_status] ?? 'unknown' };
+    return { canonical, shortId: /^[1-9]\d*$/.test(shortId) ? shortId : null, uid,
+      status: ['offline', 'live', 'replay'][data.live_status] ?? 'unknown' };
   }
 
-  function requiresVerification(error) {
-    return [-352, -412, -429].includes(error?.code) || [412, 429].includes(error?.httpStatus) ||
-      /验证码|人机验证|安全验证|手动验证/.test(error?.message);
+  function diagnose(error, task) {
+    const { code, httpStatus } = error;
+    let kind = 'error';
+    let detail = error.message;
+    if (error.verification) {
+      kind = 'verification';
+      detail = error.pagePrompt ? '检测到可见的验证窗口' : 'B 站接口要求人工验证';
+    } else if (code === -101) {
+      kind = 'login';
+      detail = '请先在当前浏览器登录 B 站。';
+    } else if ([-352, -412, -429].includes(code) || [412, 429].includes(httpStatus)) {
+      kind = 'restricted';
+      detail = code === -429 || httpStatus === 429 ? '请求频率受限' : 'B 站接口限制了请求';
+    } else if (error.network) {
+      kind = 'network';
+    } else if (httpStatus) {
+      detail = 'B 站请求失败';
+    } else if (code != null) {
+      detail = 'B 站接口返回错误';
+    } else if (!/^[\u4e00-\u9fff]/.test(detail)) {
+      detail = '扩展执行异常';
+    }
+    const number = httpStatus ? 'HTTP ' + httpStatus : code != null ? String(code) : '';
+    const text = detail + (number ? '（' + number + '）' : '');
+    const taskRestricted = kind === 'restricted' && (code === -412 || (httpStatus === 412 && code == null));
+    return { task, kind, text, taskRestricted, retryAt: error.retryAt || 0 };
   }
 
-  globalThis.Bmd = { interval, liveOrigin, defaults, day, validate, parseTasks, remaining, readJson, readTasks, request, broadcast, requiresVerification };
+  globalThis.Bmd = { interval, liveOrigin, defaults, day, validate, parseTasks, remaining, readJson, readTasks, request, broadcast, diagnose,
+    pauseLabels, activePauses };
 })();
